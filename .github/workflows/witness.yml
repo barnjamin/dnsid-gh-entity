@@ -1,0 +1,51 @@
+name: Witness agent log
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: witness-agent
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.AGENT_WITNESS_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      # Never run code from agent main with access to the witness key.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: barnjamin/dnsid-gh-agent
+          ref: 946b58746767ccfe679726621cd691622d7ede4a
+          path: tools
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --prefix tools
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: barnjamin/dnsid-gh-agent
+          ref: main
+          path: agent
+          sparse-checkout: docs/tlog
+          sparse-checkout-cone-mode: false
+          token: ${{ secrets.TLOG_PUSH_TOKEN }}
+      - name: Reject symbolic links in agent data
+        run: test -z "$(find agent/docs -type l -print -quit)"
+      - name: Verify history and refresh witness signature
+        env:
+          TLOG_WITNESS_KEY: ${{ secrets.TLOG_WITNESS_KEY }}
+        run: node witness/refresh.mjs
+      - name: Persist accepted checkpoint before publishing
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Record witnessed agent checkpoint' -- witness/checkpoint
+          git push origin HEAD:main
+          git -C agent commit -m 'Refresh tlog witness signatures' -- docs/tlog/checkpoint
+          git -C agent push origin HEAD:main
